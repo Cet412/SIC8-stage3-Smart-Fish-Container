@@ -238,11 +238,16 @@ void loop() {
   updateAlarm(t, err, ratio, mqState);
   updateOLED(t, h, err, ratio, mqState);
 
+  time_t now = time(nullptr);
+  struct tm* timeinfo = localtime(&now);
+  char iso_time[32];
+  strftime(iso_time, sizeof(iso_time), "%Y-%m-%dT%H:%M:%S", timeinfo);
+
   StaticJsonDocument<384> doc;
-  doc["session"]   = SESSION;
-  doc["timestamp"] = millis();
-  doc["level"]     = level;
-  doc["mq_state"]  = mqState;
+  doc["session_id"] = SESSION;
+  doc["timestamp"]  = iso_time;
+  doc["level"]      = level;
+  doc["mq_state"]   = mqState;
   if (err) { doc["temp"] = nullptr; doc["rh"] = nullptr; doc["status"] = "error"; }
   else     { doc["temp"] = t;       doc["rh"] = h;       doc["status"] = "ok"; }
   if (ratio > 0) { doc["mq_ratio"] = ratio; doc["mq_ppm"] = ppm; }

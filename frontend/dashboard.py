@@ -1,3 +1,8 @@
+# ===== DASHBOARD DISABLED =====
+# Dashboard monitoring sementara disable. Gunakan logger.py untuk collect data raw.
+# Untuk reactive monitoring, uncomment semua section di bawah.
+
+"""
 import streamlit as st
 import paho.mqtt.client as mqtt
 import pandas as pd
@@ -13,6 +18,7 @@ CSV    = "sic8_data.csv"
 STALE  = 15                        # detik tanpa data = dianggap basi
 
 st.set_page_config(page_title="SIC8 Monitor", layout="wide")
+"""
 
 @st.cache_resource
 def mqtt_start():
