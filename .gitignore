@@ -1,0 +1,32 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+.Python
+env/
+venv/
+.venv
+*.egg-info/
+dist/
+build/
+
+# IDE
+.vscode/
+.idea/
+*.swp
+*.swo
+*~
+
+# Firmware
+.pio/
+.pioenvs/
+.piolibdeps/
+*.o
+*.a
+*.elf
+*.hex
+
+# OS
+.DS_Store
+Thumbs.db
