@@ -16,7 +16,7 @@ from pathlib import Path
 
 # ===== CONFIG =====
 BROKER = "broker.emqx.io"
-BASE   = "sic8/namakamu/a7x92"
+BASE   = "sic8/naufalallamtaqi"
 DATA_TOPIC = f"{BASE}/data"
 LOGS_DIR = "logs"
 
@@ -82,10 +82,9 @@ def on_message(client, userdata, msg):
         csv_file.flush()
         
         message_count += 1
-        if message_count % 15 == 0:  # Log every 30 sec (15 × 2 sec)
-            temp_str = f"{row['temp']:.1f}°C" if row['temp'] else "N/A"
-            rh_str = f"{row['rh']:.1f}%" if row['rh'] else "N/A"
-            print(f"[✓] {message_count:5d} | {row['timestamp']} | {temp_str:>7} | {rh_str:>6} | {row['status']}")
+        temp_str = f"{row['temp']:.1f}°C" if row['temp'] else "N/A"
+        rh_str = f"{row['rh']:.1f}%" if row['rh'] else "N/A"
+        print(f"[✓] {message_count:5d} | {row['timestamp']} | {temp_str:>7} | {rh_str:>6} | {row['status']}")
     
     except json.JSONDecodeError:
         print(f"[!] Invalid JSON: {payload[:50]}")

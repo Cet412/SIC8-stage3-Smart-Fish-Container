@@ -5,6 +5,7 @@
 #include <Wire.h>
 #include <Adafruit_GFX.h>
 #include <Adafruit_SSD1306.h>
+#include <time.h>
 
 // ==========================================================
 // PIN
@@ -34,16 +35,17 @@ float   MQ_R0      = 76.63;    // ganti setelah kalibrasi
 // ==========================================================
 // WIFI & MQTT
 // ==========================================================
-const char* SSID   = "NAMA_WIFI";
-const char* PASS   = "PASSWORD_WIFI";
+const char* SSID   = "Personal";
+const char* PASS   = "nauf12345678";
 const char* BROKER = "broker.emqx.io";
-const char* BASE   = "sic8/namakamu/a7x92";
+const char* BASE   = "sic8/naufalallamtaqi";
 
 #define READ_INTERVAL   2000
 #define MQTT_RETRY      5000
 #define SESSION         "S01"
 #define SUHU_AMAN_MAX   30.0
 #define SUHU_BAHAYA     32.0
+constexpr time_t MIN_VALID_EPOCH = 1704067200;
 
 DHT dht(DHTPIN, DHTTYPE);
 WiFiClient espClient;
@@ -54,6 +56,7 @@ unsigned long lastRead = 0, lastRetry = 0, lastBeep = 0;
 bool buzzOn = false, oledOk = false;
 int level = 0;
 char topicData[64], topicStatus[64];
+bool ntpConfigured = false;
 
 // ==========================================================
 // BACA MQ135
@@ -102,6 +105,11 @@ void updateBuzzer() {
 // ==========================================================
 // SETUP
 // ==========================================================
+void startNtpSync() {
+  configTime(7 * 3600, 0, "pool.ntp.org", "time.nist.gov");
+  ntpConfigured = true;
+}
+
 void setup() {
   Serial.begin(115200);
 
@@ -141,6 +149,18 @@ void setup() {
                  ? "WiFi OK " + WiFi.localIP().toString()
                  : "WiFi gagal, alarm lokal tetap aktif");
 
+  if (WiFi.status() == WL_CONNECTED) {
+    startNtpSync();
+    struct tm timeinfo;
+    if (getLocalTime(&timeinfo, 15000)) {
+      Serial.printf("Waktu tersinkron (WIB): %04d-%02d-%02d %02d:%02d:%02d\n",
+                    timeinfo.tm_year + 1900, timeinfo.tm_mon + 1, timeinfo.tm_mday,
+                    timeinfo.tm_hour, timeinfo.tm_min, timeinfo.tm_sec);
+    } else {
+      Serial.println("NTP belum tersinkron; menunggu sinkronisasi sebelum mengirim data");
+    }
+  }
+
   mqtt.setServer(BROKER, 1883);
   mqtt.setBufferSize(512);
   mqtt.setKeepAlive(15);
@@ -148,6 +168,7 @@ void setup() {
 
 void mqttService() {
   if (WiFi.status() != WL_CONNECTED) return;
+  if (!ntpConfigured) startNtpSync();
   if (mqtt.connected()) { mqtt.loop(); return; }
   if (millis() - lastRetry < MQTT_RETRY) return;
   lastRetry = millis();
@@ -239,9 +260,17 @@ void loop() {
   updateOLED(t, h, err, ratio, mqState);
 
   time_t now = time(nullptr);
-  struct tm* timeinfo = localtime(&now);
+  struct tm timeinfo;
+  if (now < MIN_VALID_EPOCH || !localtime_r(&now, &timeinfo)) {
+    static unsigned long lastTimeWarning = 0;
+    if (millis() - lastTimeWarning >= 10000) {
+      Serial.println("Waktu belum valid; data belum dikirim ke MQTT");
+      lastTimeWarning = millis();
+    }
+    return;
+  }
   char iso_time[32];
-  strftime(iso_time, sizeof(iso_time), "%Y-%m-%dT%H:%M:%S", timeinfo);
+  strftime(iso_time, sizeof(iso_time), "%Y-%m-%dT%H:%M:%S", &timeinfo);
 
   StaticJsonDocument<384> doc;
   doc["session_id"] = SESSION;
