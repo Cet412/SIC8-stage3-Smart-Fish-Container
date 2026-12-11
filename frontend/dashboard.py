@@ -1,3 +1,5 @@
+#data collection and visualization for Smart Fish Container (SIC8) project
+
 import streamlit as st
 import paho.mqtt.client as mqtt
 import pandas as pd

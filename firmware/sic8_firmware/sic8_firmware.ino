@@ -7,6 +7,9 @@
 #include <Adafruit_SSD1306.h>
 #include <time.h>
 
+#include "secrets.h"      // SSID dan PASS (file terpisah, jangan dibagikan)
+#include "fish_infer.h"   // fitur + model (fish_model.h) + penstabil hasil
+
 // ==========================================================
 // PIN
 // ==========================================================
@@ -23,28 +26,24 @@
 
 // ==========================================================
 // KALIBRASI MQ135
+// PENTING: R0 dan rumus ppm harus sama dengan saat data training
+// diambil. Kalau diubah, model harus dilatih ulang.
 // ==========================================================
 #define MQ_RL        1000.0
 #define MQ_VCC       5.0
 #define MQ_DIV       2.0       // R1=10k & R2=10k
-float   MQ_R0      = 76.63;    // ganti setelah kalibrasi
+float   MQ_R0      = 76.63;
 #define MQ_WARMUP_MS 60000
-#define GAS_WARN     2.5
-#define GAS_DANGER   1.5
 
 // ==========================================================
-// WIFI & MQTT
+// MQTT
 // ==========================================================
-const char* SSID   = "Personal";
-const char* PASS   = "nauf12345678";
 const char* BROKER = "broker.emqx.io";
 const char* BASE   = "sic8/naufalallamtaqi";
 
-#define READ_INTERVAL   2000
+#define READ_INTERVAL   2000   // harus sekitar 2 detik, sama seperti saat logging data
 #define MQTT_RETRY      5000
 #define SESSION         "S01"
-#define SUHU_AMAN_MAX   30.0
-#define SUHU_BAHAYA     32.0
 constexpr time_t MIN_VALID_EPOCH = 1704067200;
 
 DHT dht(DHTPIN, DHTTYPE);
@@ -52,9 +51,13 @@ WiFiClient espClient;
 PubSubClient mqtt(espClient);
 Adafruit_SSD1306 oled(128, 64, &Wire, -1);
 
+FishInfer fish;                 // buffer fitur + model edge
+
 unsigned long lastRead = 0, lastRetry = 0, lastBeep = 0;
 bool buzzOn = false, oledOk = false;
-int level = 0;
+int  level = 0;                 // 0 diam, 2 alarm (hanya dari hasil prediksi model)
+int  predCls = -1;              // -1 mengumpulkan data, 0 empty, 1 fresh, 2 stale
+float predConf = 0.0f;
 char topicData[64], topicStatus[64];
 bool ntpConfigured = false;
 
@@ -70,14 +73,12 @@ float readMQ(float &ratio, float &ppm) {
   float rs = MQ_RL * (MQ_VCC - v) / v;
   ratio = rs / MQ_R0;
   ppm   = 116.6020682 * pow(ratio, -2.769034857);
-  Serial.print("Rs="); Serial.println(rs, 2);   // untuk kalibrasi R0
   return rs;
 }
 
 // ==========================================================
 // BUZZER NON-BLOCKING
-// level 1: chirp 80ms tiap 3 detik
-// level 2: 200ms on / 200ms off terus-menerus
+// level 2 (prediksi TIDAK SEGAR): 200ms on / 200ms off
 // ==========================================================
 void updateBuzzer() {
   unsigned long now = millis();
@@ -87,19 +88,25 @@ void updateBuzzer() {
     return;
   }
 
-  if (level == 2) {
-    if (now - lastBeep >= 200) {
-      buzzOn = !buzzOn;
-      digitalWrite(BUZZER_PIN, buzzOn);
-      lastBeep = now;
-    }
-  } else {
-    if (buzzOn && now - lastBeep >= 80) {
-      buzzOn = false; digitalWrite(BUZZER_PIN, LOW); lastBeep = now;
-    } else if (!buzzOn && now - lastBeep >= 3000) {
-      buzzOn = true;  digitalWrite(BUZZER_PIN, HIGH); lastBeep = now;
-    }
+  if (now - lastBeep >= 200) {
+    buzzOn = !buzzOn;
+    digitalWrite(BUZZER_PIN, buzzOn);
+    lastBeep = now;
   }
+}
+
+// ==========================================================
+// LED dari hasil prediksi model (dipanggil tiap putaran loop)
+//  -1 mengumpulkan data : kuning berkedip
+//   0 KOSONG            : kuning nyala
+//   1 SEGAR             : hijau
+//   2 TIDAK SEGAR       : merah + buzzer
+// ==========================================================
+void updateLeds() {
+  bool blink = ((millis() / 500) % 2) == 0;
+  digitalWrite(LED_GREEN_PIN,  predCls == 1);
+  digitalWrite(LED_YELLOW_PIN, predCls == 0 || (predCls == -1 && blink));
+  digitalWrite(LED_RED_PIN,    predCls == 2);
 }
 
 // ==========================================================
@@ -147,7 +154,7 @@ void setup() {
   while (WiFi.status() != WL_CONNECTED && millis() - t0 < 15000) delay(300);
   Serial.println(WiFi.status() == WL_CONNECTED
                  ? "WiFi OK " + WiFi.localIP().toString()
-                 : "WiFi gagal, alarm lokal tetap aktif");
+                 : "WiFi gagal, prediksi edge tetap jalan");
 
   if (WiFi.status() == WL_CONNECTED) {
     startNtpSync();
@@ -182,25 +189,10 @@ void mqttService() {
 }
 
 // ==========================================================
-// ALARM GABUNGAN
-// ==========================================================
-void updateAlarm(float t, bool dhtErr, float ratio, const char* mqState) {
-  int tLevel = dhtErr ? 1 : (t >= SUHU_BAHAYA ? 2 : (t > SUHU_AMAN_MAX ? 1 : 0));
-  int gLevel = 0;
-  if (strcmp(mqState, "ok") == 0) {
-    if (ratio < GAS_DANGER)    gLevel = 2;
-    else if (ratio < GAS_WARN) gLevel = 1;
-  }
-  level = max(tLevel, gLevel);
-  digitalWrite(LED_GREEN_PIN,  level == 0);
-  digitalWrite(LED_YELLOW_PIN, level == 1);
-  digitalWrite(LED_RED_PIN,    level == 2);
-}
-
-// ==========================================================
 // OLED
 // ==========================================================
-void updateOLED(float t, float h, bool err, float ratio, const char* mqState) {
+void updateOLED(float t, float h, bool err, float ratio, const char* mqState,
+                int cls, float conf) {
   if (!oledOk) return;
   oled.clearDisplay();
   oled.setTextSize(1);
@@ -233,7 +225,10 @@ void updateOLED(float t, float h, bool err, float ratio, const char* mqState) {
   }
 
   oled.setCursor(0, 54);
-  oled.print(level == 0 ? "NORMAL" : level == 1 ? "WARNING" : "DANGER!");
+  oled.print(FishInfer::display(cls));
+  oled.print(" ");
+  if (cls >= 0) { oled.print((int)(conf * 100)); oled.print("%"); }
+  else          { oled.print(fish.count()); oled.print("/"); oled.print(FISH_WIN); }
   oled.display();
 }
 
@@ -243,6 +238,7 @@ void updateOLED(float t, float h, bool err, float ratio, const char* mqState) {
 void loop() {
   mqttService();
   updateBuzzer();                       // tiap putaran, tidak terikat interval baca
+  updateLeds();
 
   if (millis() - lastRead < READ_INTERVAL) return;
   lastRead = millis();
@@ -256,8 +252,14 @@ void loop() {
   const char* mqState = (millis() < MQ_WARMUP_MS) ? "warmup"
                         : (ratio < 0 ? "error" : "ok");
 
-  updateAlarm(t, err, ratio, mqState);
-  updateOLED(t, h, err, ratio, mqState);
+  // ---- inference edge: model yang menentukan output ----
+  if (strcmp(mqState, "ok") == 0) fish.push(millis() / 1000.0, ratio, ppm);
+  else                            fish.reset();
+  predCls  = fish.stableClass();
+  predConf = fish.confidence();
+  level    = (predCls == 2) ? 2 : 0;    // buzzer hanya aktif untuk TIDAK SEGAR
+
+  updateOLED(t, h, err, ratio, mqState, predCls, predConf);
 
   time_t now = time(nullptr);
   struct tm timeinfo;
@@ -275,14 +277,15 @@ void loop() {
   StaticJsonDocument<384> doc;
   doc["session_id"] = SESSION;
   doc["timestamp"]  = iso_time;
-  doc["level"]      = level;
   doc["mq_state"]   = mqState;
   if (err) { doc["temp"] = nullptr; doc["rh"] = nullptr; doc["status"] = "error"; }
   else     { doc["temp"] = t;       doc["rh"] = h;       doc["status"] = "ok"; }
   if (ratio > 0) { doc["mq_ratio"] = ratio; doc["mq_ppm"] = ppm; }
   else           { doc["mq_ratio"] = nullptr; doc["mq_ppm"] = nullptr; }
+  doc["pred"] = FishInfer::label(predCls);   // collecting / empty / fresh / stale
+  doc["conf"] = predConf;                    // porsi pohon yang memilih kelas (0..1)
 
-  char buf[320];
+  char buf[384];
   serializeJson(doc, buf);
   Serial.println(buf);
   if (mqtt.connected()) mqtt.publish(topicData, buf);
